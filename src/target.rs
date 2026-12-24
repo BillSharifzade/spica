@@ -15,6 +15,8 @@ use tokio::net::lookup_host;
 pub const DEFAULT_REMOTE_RATE_CEILING: f64 = 500.0;
 /// Connection ceiling applied to non-loopback targets.
 pub const REMOTE_MAX_CONNECTIONS: usize = 64;
+/// HTTP/2 streams per connection allowed for non-loopback targets.
+pub const REMOTE_MAX_STREAMS: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scheme {
@@ -126,6 +128,7 @@ impl Target {
 pub struct Limits {
     pub rate_ceiling: Option<f64>,
     pub max_connections: usize,
+    pub max_streams: usize,
     pub open_loop_only: bool,
 }
 
@@ -134,11 +137,12 @@ impl Limits {
     #[must_use]
     pub fn for_target(target: &Target, override_ceiling: Option<f64>) -> Self {
         if target.loopback {
-            Self { rate_ceiling: override_ceiling, max_connections: 8192, open_loop_only: false }
+            Self { rate_ceiling: override_ceiling, max_connections: 8192, max_streams: 8192, open_loop_only: false }
         } else {
             Self {
                 rate_ceiling: Some(override_ceiling.unwrap_or(DEFAULT_REMOTE_RATE_CEILING)),
                 max_connections: REMOTE_MAX_CONNECTIONS,
+                max_streams: REMOTE_MAX_STREAMS,
                 open_loop_only: true,
             }
         }

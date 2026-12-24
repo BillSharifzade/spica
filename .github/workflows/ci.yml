@@ -29,3 +29,4 @@ jobs:
       - run: cargo clippy --all-targets --all-features -- -D warnings
       - run: cargo test --all-features
       - run: cargo build --release --locked
+      - run: cargo run --example login_flow

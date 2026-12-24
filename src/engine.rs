@@ -405,7 +405,13 @@ async fn supervise<W: Workload>(
     };
     if cfg.mode == Mode::Open {
         let claimed = shared.claimed.load(Ordering::Relaxed).min(shared.total);
-        record_unsent(&mut timeline, &shared.shape, claimed);
+        // After an interrupt, only requests that had fallen due by then count as unsent.
+        let due = if interrupted {
+            ((shared.shape.cumulative_at(end.saturating_duration_since(shared.t0)) - 1e-9).ceil().max(0.0) as u64).min(shared.total)
+        } else {
+            shared.total
+        };
+        record_unsent(&mut timeline, &shared.shape, claimed, due);
     }
     let elapsed = end.saturating_duration_since(shared.t0);
     let overshoot = shared.canary.lock().map(|h| h.clone()).unwrap_or_default();
@@ -429,8 +435,7 @@ async fn supervise<W: Workload>(
 }
 
 /// Count requests that were due but never claimed, per interval, as `unsent`.
-fn record_unsent(timeline: &mut Timeline, shape: &Shape, claimed: u64) {
-    let total = shape.total_requests();
+fn record_unsent(timeline: &mut Timeline, shape: &Shape, claimed: u64, total: u64) {
     if claimed >= total {
         return;
     }

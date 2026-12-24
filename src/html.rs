@@ -8,7 +8,7 @@ use crate::report::Report;
 use crate::stats::Outcome;
 
 const TEMPLATE: &str = include_str!("report.html");
-const COLS: usize = 240;
+const COLS: usize = 120;
 const ROWS: usize = 80;
 
 #[derive(Serialize)]

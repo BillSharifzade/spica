@@ -137,11 +137,12 @@ function draw() {
   H.errors.forEach((e, c) => { if (e > 0) { cx.fillStyle = "rgb(" + lerp([150, 150, 150], [246, 246, 246], Math.log1p(e) / Math.log1p(maxErr)).join() + ")"; cx.fillRect(ml + c * cw, ey, Math.ceil(cw), 8); } });
   cx.fillStyle = C.dim; cx.textAlign = "right"; cx.fillText("errors", ml - 6, ey + 4);
   cx.strokeStyle = C.faint; cx.lineWidth = 1;
-  ticks(H.lo, H.hi).forEach(t => { const y = mt + ph - Math.log(t / H.lo) / logSpan * ph; cx.beginPath(); cx.moveTo(ml - 3, y); cx.lineTo(ml, y); cx.stroke(); cx.fillStyle = C.dim; cx.textAlign = "right"; cx.fillText(fmt(t), ml - 6, y); });
+  ticks(H.lo, H.hi).forEach(t => { const y = mt + ph - Math.log(t / H.lo) / logSpan * ph; cx.beginPath(); cx.moveTo(ml - 3, y); cx.lineTo(ml, y); cx.stroke(); cx.fillStyle = C.dim; cx.textAlign = "right"; cx.fillText(tickfmt(t), ml - 6, y); });
   const total = r.config.duration_s, nt = Math.max(2, Math.min(10, Math.floor(pw / 90)));
   cx.textAlign = "center";
   for (let i = 0; i <= nt; i++) { const x = ml + pw * i / nt; cx.strokeStyle = C.faint; cx.beginPath(); cx.moveTo(x, mt + ph + 16); cx.lineTo(x, mt + ph + 20); cx.stroke(); cx.fillStyle = C.dim; cx.textAlign = i === 0 ? "left" : i === nt ? "right" : "center"; cx.fillText((total * i / nt).toFixed(total < 10 ? 1 : 0) + "s", x, mt + ph + 30); }
 }
+function tickfmt(us) { return us < 1000 ? us + "\u00b5s" : us < 1e6 ? us / 1000 + "ms" : us / 1e6 + "s"; }
 function ticks(lo, hi) { const out = []; for (let d = 1; d <= hi; d *= 10) for (const m of [1, 2, 5]) { const v = d * m; if (v >= lo && v <= hi) out.push(v); } return out; }
 cv.addEventListener("pointermove", e => {
   const b = cv.getBoundingClientRect(), x = e.clientX - b.left - geo.ml, y = e.clientY - b.top - geo.mt;

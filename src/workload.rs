@@ -28,6 +28,12 @@ impl RequestSpec {
         Ok(Self { method, path, headers: HeaderMap::new(), body: Bytes::new() })
     }
 
+    /// `GET /`, which cannot fail. Useful as a fallback.
+    #[must_use]
+    pub fn root() -> Self {
+        Self { method: Method::GET, path: PathAndQuery::from_static("/"), headers: HeaderMap::new(), body: Bytes::new() }
+    }
+
     pub fn get(path: &str) -> Result<Self, WorkloadError> {
         Self::new(Method::GET, path)
     }

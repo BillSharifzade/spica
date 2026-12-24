@@ -136,10 +136,11 @@ async fn run_plan(plan: Plan, args: &RunArgs) -> ExitCode {
     if limits.open_loop_only && plan.run.mode == Mode::Closed {
         return fail("closed-loop mode has no rate limit, so it only runs against loopback targets");
     }
-    if plan.run.connections.saturating_mul(if plan.run.proto == spica::client::Proto::Http1 { 1 } else { plan.run.streams })
-        > limits.max_connections
-    {
-        return fail(&format!("this target allows at most {} concurrent requests", limits.max_connections));
+    if plan.run.connections > limits.max_connections || plan.run.streams > limits.max_streams {
+        return fail(&format!(
+            "this target allows at most {} connections and {} streams per connection",
+            limits.max_connections, limits.max_streams
+        ));
     }
     if let Some(ceiling) = limits.rate_ceiling
         && plan.run.mode == Mode::Open

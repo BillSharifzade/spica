@@ -26,8 +26,12 @@ use crate::units::parse_duration;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Delay {
     Fixed(Duration),
-    /// A repeating table: request `n` waits `table[n % len]`. Gives an exact distribution.
-    Pattern(Vec<Duration>),
+    /// A repeating table, visited in a scrambled but fixed order, so that every cycle of
+    /// `len` requests has exactly the stated distribution.
+    Pattern {
+        table: Vec<Duration>,
+        stride: usize,
+    },
     /// Evenly spread between two bounds, by a fixed hash of `n`.
     Uniform(Duration, Duration),
 }
@@ -57,7 +61,8 @@ impl Delay {
                     let d = parse_duration(d)?;
                     table.extend(std::iter::repeat_n(d, n));
                 }
-                Ok(Delay::Pattern(table))
+                let stride = scramble_stride(table.len());
+                Ok(Delay::Pattern { table, stride })
             }
             other => Err(format!("unknown delay kind {other:?}")),
         }
@@ -68,13 +73,29 @@ impl Delay {
     pub fn for_index(&self, n: u64) -> Duration {
         match self {
             Delay::Fixed(d) => *d,
-            Delay::Pattern(t) => t.get((n % t.len().max(1) as u64) as usize).copied().unwrap_or_default(),
+            Delay::Pattern { table, stride } => {
+                let len = table.len().max(1) as u64;
+                table.get(((n % len) * *stride as u64 % len) as usize).copied().unwrap_or_default()
+            }
             Delay::Uniform(a, b) => {
                 let frac = (splitmix(n) >> 11) as f64 / (1u64 << 53) as f64;
                 *a + b.saturating_sub(*a).mul_f64(frac)
             }
         }
     }
+}
+
+/// A step coprime to `len`, near 0.618 of it, so that `i * stride % len` visits every slot once.
+fn scramble_stride(len: usize) -> usize {
+    let mut s = (len * 618 / 1000).max(1);
+    while gcd(s, len) != 1 {
+        s += 1;
+    }
+    s
+}
+
+fn gcd(a: usize, b: usize) -> usize {
+    if b == 0 { a } else { gcd(b, a % b) }
 }
 
 fn splitmix(mut x: u64) -> u64 {

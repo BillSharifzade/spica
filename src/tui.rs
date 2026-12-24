@@ -144,6 +144,7 @@ impl Frame {
             Solid(Rgb),
             Split(Rgb, Rgb),
             Frac(Rgb, Rgb, u8),
+            Line(char, Rgb),
             Text,
         }
         let hex = |c: Rgb| format!("#{:02x}{:02x}{:02x}", c.0, c.1, c.2);
@@ -153,6 +154,7 @@ impl Frame {
             '▀' => Paint::Split(c.fg, c.bg),
             '▄' => Paint::Split(c.bg, c.fg),
             '▁'..='▇' => Paint::Frac(c.fg, c.bg, (c.ch as u32 - '▁' as u32 + 1) as u8),
+            '─' | '━' | '┤' | '┬' => Paint::Line(c.ch, c.fg),
             _ => Paint::Text,
         };
         let (width, height) = (self.w as f64 * CW, self.h as f64 * CH);
@@ -192,6 +194,28 @@ impl Frame {
                         rect(&mut s, bg, 0.0, CH);
                         let hh = CH * f64::from(eighths) / 8.0;
                         rect(&mut s, fg, CH - hh, hh);
+                    }
+                    Paint::Line(ch, color) => {
+                        let (mid, thick) = (CH / 2.0, if ch == '━' { 2.5 } else { 1.0 });
+                        let center = px + CW / 2.0;
+                        let mut line = |x: f64, y: f64, w: f64, h: f64| {
+                            s.push_str(&format!(
+                                "<rect x=\"{x}\" y=\"{}\" width=\"{w}\" height=\"{h}\" fill=\"{}\"/>\n",
+                                top + y,
+                                hex(color)
+                            ));
+                        };
+                        match ch {
+                            '┤' => {
+                                line(center - 0.5, 0.0, 1.0, CH);
+                                line(px, mid - 0.5, CW / 2.0, 1.0);
+                            }
+                            '┬' => {
+                                line(px, mid - 0.5, CW, 1.0);
+                                line(center - 0.5, mid, 1.0, CH / 2.0);
+                            }
+                            _ => line(px, mid - thick / 2.0, CW, thick),
+                        }
                     }
                     Paint::Text => {}
                 }
@@ -420,21 +444,22 @@ pub fn render(snap: &Snapshot, w: usize, h: usize) -> Frame {
     // Strips under the map.
     let strip_y = layout.map_y + layout.map_h;
     f.text(1, strip_y, "errors", DIM, false);
-    f.text(1, strip_y + 1, "done/s", DIM, false);
+    f.text(1, strip_y + 1, "done", DIM, false);
     let heat = &snap.heat;
     let max_err = heat.errors.iter().copied().max().unwrap_or(0);
     let max_fin = heat.finished.iter().copied().max().unwrap_or(0);
-    for c in 0..heat.cols.min(layout.map_w) {
+    for x in 0..layout.map_w {
+        let c = x * heat.cols.max(1) / layout.map_w;
         let e = heat.errors.get(c).copied().unwrap_or(0);
         if e > 0 {
             let t = (e as f64).ln_1p() / (max_err as f64).ln_1p().max(1e-9);
-            f.set(layout.map_x + c, strip_y, Cell { ch: '█', fg: lerp(MID, WHITE, t), bg: BG, bold: false });
+            f.set(layout.map_x + x, strip_y, Cell { ch: '█', fg: lerp(MID, WHITE, t), bg: BG, bold: false });
         }
         let fin = heat.finished.get(c).copied().unwrap_or(0);
         if fin > 0 && max_fin > 0 {
             const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
             let i = ((fin as f64 / max_fin as f64) * 7.999) as usize;
-            f.set(layout.map_x + c, strip_y + 1, Cell { ch: BARS.get(i).copied().unwrap_or('█'), fg: MID, bg: BG, bold: false });
+            f.set(layout.map_x + x, strip_y + 1, Cell { ch: BARS.get(i).copied().unwrap_or('█'), fg: MID, bg: BG, bold: false });
         }
     }
     // Time axis.
@@ -488,12 +513,13 @@ fn draw_heat(f: &mut Frame, snap: &Snapshot, layout: &Layout) {
     if heat.cols == 0 {
         return;
     }
-    let cols = heat.cols.min(layout.map_w);
     // The run's time axis spans the whole map; columns not reached yet stay blank.
+    // When there are fewer intervals than screen columns, each interval is drawn wider.
     for ty in 0..layout.map_h {
         let hi_row = heat.rows.saturating_sub(1 + ty * 2);
         let lo_row = heat.rows.saturating_sub(2 + ty * 2);
-        for c in 0..cols {
+        for x in 0..layout.map_w {
+            let c = x * heat.cols / layout.map_w;
             let max = heat.column_max(c);
             let cell_color = |row: usize, trace: Option<Rgb>| -> Rgb {
                 if let Some(t) = trace {
@@ -517,7 +543,7 @@ fn draw_heat(f: &mut Frame, snap: &Snapshot, layout: &Layout) {
             let top = cell_color(hi_row, trace(hi_row));
             let bottom = if heat.rows >= 2 + ty * 2 { cell_color(lo_row, trace(lo_row)) } else { BG };
             if top != BG || bottom != BG {
-                f.set(layout.map_x + c, layout.map_y + ty, Cell { ch: '▀', fg: top, bg: bottom, bold: false });
+                f.set(layout.map_x + x, layout.map_y + ty, Cell { ch: '▀', fg: top, bg: bottom, bold: false });
             }
         }
     }
@@ -640,7 +666,11 @@ pub fn final_frame(result: &RunResult, target: &str, lag_limit: Duration, w: usi
         elapsed: result.shape.duration(),
         duration: result.shape.duration(),
         phase: Phase::Finished,
-        target_rate: 0.0,
+        target_rate: if result.mode == Mode::Open {
+            result.shape.rate_at(result.shape.duration().saturating_sub(Duration::from_millis(1)))
+        } else {
+            0.0
+        },
         achieved_rate: ok as f64 / result.elapsed.as_secs_f64().max(1e-9),
         in_flight: 0,
         backlog: 0,

@@ -189,7 +189,7 @@ impl Interval {
 }
 
 /// Maximum number of intervals kept, however long the run is.
-pub const MAX_INTERVALS: usize = 240;
+pub const MAX_INTERVALS: usize = 120;
 
 /// Pick the interval width so that a run of `duration` has at most
 /// [`MAX_INTERVALS`] intervals, using round numbers.

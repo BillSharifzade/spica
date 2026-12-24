@@ -159,10 +159,10 @@ mod tests {
     #[test]
     fn a_stall_shows_up_in_its_column() {
         let mut t = Timeline::new(Duration::from_secs(10));
-        for i in 0..200 {
+        for i in 0..100 {
             t.record(&sample(i, Outcome::Ok, 1000));
         }
-        t.record(&sample(100, Outcome::Ok, 900_000));
+        t.record(&sample(50, Outcome::Ok, 900_000));
         let map = build(&t, 10, 20, None);
         let col = 5;
         assert!(map.cell(col, map.row_of(900_000)) > 0);
