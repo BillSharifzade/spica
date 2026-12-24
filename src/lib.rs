@@ -2,3 +2,7 @@
 
 pub mod hist;
 pub mod units;
+pub mod shape;
+pub mod stats;
+pub mod heatmap;
+pub mod assertion;
