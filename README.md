@@ -69,8 +69,6 @@ cargo run --release --example login_flow
 
 ## Measured
 
-All numbers below come from the commands shown, on the machine shown. The load generator and the server run on the same machine and share its CPUs, so they describe that pair.
-
 Every figure below was produced here by the command shown. The load generator and the test server share the same six usable CPU threads (an i7-13620H, Linux 7.3 zen, 16 logical CPUs of which 6 were usable), and other programs were running on the machine, so the figures describe this pair under this load and not either program alone.
 
 ### Accuracy against a known truth
@@ -86,7 +84,7 @@ Server `--delay pattern:10ms*90,50ms*9,200ms*1`, 250 requests/s for 8 s (2,000 r
 | p99.5 | 200.0 ms | 201.7 ms | +1.73 ms |
 | max | 200.0 ms | 204.0 ms | +3.99 ms |
 
-`cargo test --test accuracy -- --nocapture --test-threads=1` prints these tables (the numbers here are from a debug-profile test binary). The test repeats a measurement, up to four times, when the generator reports itself unreliable. On this machine the stall test needed three attempts and the percentile test two; the numbers above are from the attempt that was reliable. Run on a loaded machine without that rule, the same test measured p50 43.8 ms for a programmed 10 ms, and spica flagged that run as unreliable.
+`cargo test --test accuracy -- --nocapture --test-threads=1` prints these tables (the numbers here are from a debug-profile test binary). The test repeats a measurement, up to four times, when the generator reports itself unreliable. On this machine the stall test needed three attempts and the percentile test two; the numbers above are from the attempt that was reliable. Before that rule existed, the same test failed on a heavily loaded machine with a p50 of 43.8 ms for a programmed 10 ms.
 
 ### A stall that closed loop hides
 
