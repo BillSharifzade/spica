@@ -34,6 +34,8 @@ target/release/spica run http://127.0.0.1:8080/ --closed --connections 32 --dura
 * **Assertions** such as `p99 < 50ms`, `p99.9 <= 200ms`, `max < 1s`, `errors < 0.1%`, `rps >= 900`. Exit code 1 if one fails.
 * **Failure classes**: refused, connect timeout, TLS error, reset, early close, malformed response, timeout, slow body, HTTP/2 error, 4xx, 5xx, rejected by check, unsent. Each is counted on its own line. None is counted as a success.
 
+![The HTML report for the run above: summary figures, the heat map, outcome counts, generator self-check and assertions.](assets/report.png)
+
 Exit codes: `0` pass, `1` an assertion failed, `2` bad usage or configuration, `3` the generator could not keep its schedule, `130` interrupted.
 
 ### Scenario file
