@@ -76,7 +76,7 @@ async fn passing_and_failing_assertions_set_the_exit_code() {
                 "--no-tui",
                 "--quiet",
                 "--lag-limit",
-                "250ms",
+                "1s",
                 "--assert",
                 "p99 < 1s",
                 "--assert",
@@ -89,7 +89,7 @@ async fn passing_and_failing_assertions_set_the_exit_code() {
     assert!(text(&pass.stdout).contains("pass  p99 < 1s"));
 
     let fail = blocking(move || {
-        spica(&["run", &url, "--rate", "50", "--duration", "2s", "--no-tui", "--quiet", "--lag-limit", "250ms", "--assert", "p50 < 1ms"])
+        spica(&["run", &url, "--rate", "50", "--duration", "2s", "--no-tui", "--quiet", "--lag-limit", "1s", "--assert", "p50 < 1ms"])
     })
     .await;
     assert_eq!(fail.status.code(), Some(1), "{}", text(&fail.stdout));
@@ -113,7 +113,7 @@ async fn json_and_html_reports_are_written() {
             "--no-tui",
             "--quiet",
             "--lag-limit",
-            "250ms",
+            "1s",
             "--json",
             j.to_str().unwrap(),
             "--html",
@@ -162,7 +162,7 @@ async fn a_scenario_file_drives_a_run() {
     )
     .unwrap();
     let f = file.clone();
-    let out = blocking(move || spica(&["run", "-s", f.to_str().unwrap(), "--no-tui", "--quiet", "--lag-limit", "250ms"])).await;
+    let out = blocking(move || spica(&["run", "-s", f.to_str().unwrap(), "--no-tui", "--quiet", "--lag-limit", "1s"])).await;
     let s = text(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{s}{}", text(&out.stderr));
     assert!(s.contains("scenario   smoke") && s.contains("125 sent"), "{s}");

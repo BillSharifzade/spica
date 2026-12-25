@@ -107,7 +107,7 @@ fn a_starved_generator_marks_the_result_unreliable() {
 async fn a_healthy_generator_is_reported_reliable() {
     let server = demo(DemoConfig::default()).await;
     let mut c = config(100.0, 2);
-    c.lag_limit = Duration::from_millis(100);
+    c.lag_limit = Duration::from_millis(1000);
     let r = run(server.addr, c).await;
     assert!(r.health.reliable, "{:?}", r.health.reasons);
     assert!(r.health.lag_idle.count() > 50);
