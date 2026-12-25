@@ -35,16 +35,16 @@ The demo server stalls once, 3 s after its first request. For closed loop on the
 
 ## Measured
 
-The generator and the server share one machine (an i7-13620H, 6 usable threads), so these figures describe that pair under that load. Method, conditions and the other figures are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md); `scripts/bench.sh` reproduces them.
+The generator and the server share one machine (five performance cores of an i7-13620H, nothing else running), so these figures describe that pair. Method and the other figures are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md); `scripts/bench.sh` reproduces them.
 
 **Accuracy.** `spica serve` can be programmed with exact delays, so the true distribution is known. The test fails if a result is below the programmed value or more than 1.6% + 5 ms above it. Server `--delay pattern:10ms*90,50ms*9,200ms*1`, 250 requests/s for 8 s:
 
 | percentile | programmed | measured | error |
 |---|---|---|---|
-| p50 | 10.0 ms | 10.9 ms | +0.94 ms |
-| p95 | 50.0 ms | 50.9 ms | +0.94 ms |
+| p50 | 10.0 ms | 11.5 ms | +1.46 ms |
+| p95 | 50.0 ms | 51.5 ms | +1.46 ms |
 | p99.5 | 200.0 ms | 201.7 ms | +1.73 ms |
-| max | 200.0 ms | 204.0 ms | +3.99 ms |
+| max | 200.0 ms | 201.8 ms | +1.83 ms |
 
 Command: `cargo test --test accuracy -- --nocapture --test-threads=1`.
 
@@ -52,10 +52,19 @@ Command: `cargo test --test accuracy -- --nocapture --test-threads=1`.
 
 | measurement | responses | p50 | p99 | max | over 500 ms |
 |---|---|---|---|---|---|
-| open loop, from due time | 2,400 | 3.9 ms | 946.2 ms | 1003.7 ms | 213 (8.88%) |
-| closed loop, from send | 28,252 | 4.8 ms | 19.6 ms | 1011.1 ms | 32 (0.11%) |
+| open loop, from due time | 2,400 | 3.7 ms | 946.2 ms | 1002.1 ms | 210 (8.75%) |
+| closed loop, from send | 44,692 | 3.8 ms | 4.3 ms | 1002.2 ms | 32 (0.07%) |
 
-Closed loop meets the stall once per connection, as a maximum; its p99 looks healthy. Against `oha` 1.14.0 on the same stall, `oha -q 400` (with or without `--latency-correction`) also reports p99 near 0.95 s, so the two agree once oha is given a rate; both commands are in the benchmarks document.
+Closed loop meets the stall once per connection, as a maximum; its p99 looks healthy. `oha -q 400` also reports p99 near 0.94 s here, so the two tools agree once oha is given a rate.
+
+**Speed.** Closed loop on 64 connections, 8 s each, equal threads:
+
+| tool | requests/s | p50 | p99 | peak memory |
+|---|---:|---:|---:|---:|
+| spica | 270,016 | 0.22 ms | 0.62 ms | 16.4 MiB |
+| oha 1.14.0 | 218,959 | 0.29 ms | 0.46 ms | 564.0 MiB |
+
+In open loop the pair keeps up to 202,500 requests/s on schedule, with a p99 of 4 ms.
 
 ## How it works
 
