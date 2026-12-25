@@ -33,6 +33,11 @@ async fn demo(cfg: DemoConfig) -> Demo {
 /// Run against a fresh server until the generator reports that it kept its schedule.
 /// The accuracy claim is about reliable runs: on a machine that is too busy the tool says
 /// so, and such a run proves nothing about accuracy, so it is repeated.
+///
+/// The only thing that can discard an attempt is `health.reliable`, which the generator computes from its own
+/// timers (start lag and a timer canary) and never from the latencies it measured. A run whose percentiles
+/// are wrong but whose generator was healthy is returned and fails the test. Every discarded attempt is printed
+/// with the numbers it produced, so a discarded run cannot hide a wrong answer.
 async fn measure(server: &DemoConfig, mut cfg: spica::engine::RunConfig) -> RunResult {
     cfg.lag_limit = Duration::from_millis(5);
     for attempt in 1..=4 {
@@ -41,7 +46,13 @@ async fn measure(server: &DemoConfig, mut cfg: spica::engine::RunConfig) -> RunR
         if r.health.reliable {
             return r;
         }
-        println!("attempt {attempt}: the generator reported itself unreliable ({}); trying again", r.health.reasons.join("; "));
+        println!(
+            "attempt {attempt} DISCARDED: the generator reported itself unreliable ({}). Its measurement, not used: p50 {} p99 {} max {}",
+            r.health.reasons.join("; "),
+            spica::units::fmt_us(r.timeline.latency.quantile(0.5)),
+            spica::units::fmt_us(r.timeline.latency.quantile(0.99)),
+            spica::units::fmt_us(r.timeline.latency.max()),
+        );
     }
     panic!("the machine was too busy for a reliable measurement in 4 attempts");
 }
