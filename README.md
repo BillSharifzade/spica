@@ -17,7 +17,7 @@ target/release/spica run http://127.0.0.1:8080/ --rate 300 --duration 8s \
 
 In a terminal this opens the live view (`q` or Ctrl-C stops it). Piped, or with `--no-tui`, it prints a progress line per second and the summary. `report.html` is one file with no external requests.
 
-The demo server stalls once, 3 s after its first request. To see what closed loop reports for the same stall, restart the server and run `spica run http://127.0.0.1:8080/ --closed --connections 32 --duration 8s`.
+The demo server stalls once, 3 s after its first request. For closed loop on the same stall, restart it and add `--closed --connections 32` to the `run` command.
 
 ## What it does
 
@@ -76,7 +76,6 @@ Request `n` is due at `due_time(n)`, found by inverting the integral of the rate
 * **A pacer thread, not async timers.** Timers have 1 ms granularity on a runtime that may be busy. A thread that sleeps and then spins for the last 250 µs keeps the schedule tight, at the cost of a core at high rates.
 * **Give-ups are in the percentiles, quick failures are not.** A timeout says the latency was at least this long; a refused connection says nothing about how long the service takes. A note appears next to the percentiles when more than 1% of requests failed quickly.
 * **No option to skip TLS verification.** `--ca-file` adds a private CA or a development certificate.
-* **hyper's connection API, not a pool**, so the tool decides when connections open and close and errors can be attributed exactly.
 
 ## Responsible use
 
@@ -92,7 +91,7 @@ Use spica only against services you own or have permission to test.
 * A request that failed quickly has no latency and is not in the percentiles. A percentile marked `>` is a floor, not an estimate.
 * Unsent requests are recorded at the wait of the last request due in their interval, which understates the others.
 * `--connections` caps requests in flight. A real population could have more.
-* The pacer spends a core at high rates; above a few hundred thousand requests per second it is the limit.
+* The pacer spends a core at high rates and is the limit above a few hundred thousand requests per second.
 * The timeout clock starts at the send, not at the due time; a timed-out request is still recorded from its due time.
 * A connect timeout is classified but has no automated test, because it needs an unroutable address.
 * Tested on Linux. CPU and memory figures come from `/proc`.
