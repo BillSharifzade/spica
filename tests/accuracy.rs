@@ -23,6 +23,9 @@ use tokio::net::TcpListener;
 const SLACK_US: f64 = 5_000.0;
 const REL: f64 = 0.016;
 
+/// The two tests measure timing, so they must not run at the same time as each other.
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn demo(cfg: DemoConfig) -> Demo {
     Demo::start(TcpListener::bind("127.0.0.1:0").await.unwrap(), cfg)
 }
@@ -54,6 +57,7 @@ fn truth_quantile(sorted_us: &[f64], q: f64) -> f64 {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn percentiles_match_the_programmed_distribution() {
+    let _turn = ONE_AT_A_TIME.lock().await;
     let delay = Delay::parse("pattern:10ms*90,50ms*9,200ms*1").unwrap();
     let (rate, secs) = (250.0, 8);
     let r = measure(&DemoConfig { delay: delay.clone(), ..DemoConfig::default() }, config(rate, secs)).await;
@@ -90,6 +94,7 @@ fn describe(label: &str, r: &RunResult) {
 /// The same server and the same stall, measured both ways.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn closed_loop_hides_a_stall_that_open_loop_shows() {
+    let _turn = ONE_AT_A_TIME.lock().await;
     let stall = Stall { at: ms(2000), length: ms(1000) };
     let cfg = DemoConfig { delay: Delay::Fixed(ms(2)), stall: Some(stall), ..DemoConfig::default() };
 

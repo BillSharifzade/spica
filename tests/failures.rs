@@ -191,3 +191,17 @@ async fn requests_due_but_never_sent_are_counted_as_unsent() {
     assert!(o.get("unsent").copied().unwrap_or(0) >= 90, "{o:?}");
     assert_eq!(o.get("ok"), None);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn http2_stream_reset_by_the_server() {
+    let addr = raw_server(|s| async move {
+        let Ok(mut conn) = h2::server::handshake(s).await else { return };
+        while let Some(Ok((_request, mut respond))) = conn.accept().await {
+            respond.send_reset(h2::Reason::INTERNAL_ERROR);
+        }
+    })
+    .await;
+    let mut c = cfg();
+    c.proto = spica::client::Proto::Http2;
+    assert_all(&run(addr, c).await, "http2_error");
+}

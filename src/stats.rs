@@ -251,13 +251,6 @@ impl Timeline {
         self.intervals.is_empty()
     }
 
-    /// Interval index of an offset from the start of the run.
-    #[must_use]
-    pub fn interval_of(&self, offset: Duration) -> u32 {
-        let i = offset.as_millis() / self.width.as_millis().max(1);
-        u32::try_from(i.min(self.intervals.len().saturating_sub(1) as u128)).unwrap_or(0)
-    }
-
     pub fn record(&mut self, s: &Sample) {
         let last = self.intervals.len().saturating_sub(1);
         let idx = (s.interval as usize).min(last);

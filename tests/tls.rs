@@ -77,6 +77,14 @@ async fn run_tls(addr: SocketAddr, ca: Option<&std::path::Path>, proto: Proto) -
     engine::launch(cfg, connector, workload).await.unwrap().finish().await
 }
 
+/// Every request that was attempted failed in the TLS class and none succeeded. Requests the generator never got to
+/// before the run ended (`unsent`) are allowed, because each failed attempt costs a handshake.
+fn only_tls_errors(r: &engine::RunResult) {
+    let o = outcomes(r);
+    assert!(o.get("tls_error").copied().unwrap_or(0) > 0, "{o:?}");
+    assert!(o.keys().all(|k| *k == "tls_error" || *k == "unsent"), "{o:?}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn https_with_http1() {
     let p = pki("h1");
@@ -100,7 +108,7 @@ async fn forcing_http2_against_an_http1_server_fails_cleanly() {
     let p = pki("force");
     let addr = tls_server(&p, &[b"http/1.1"]).await;
     let r = run_tls(addr, Some(&p.ca_file), Proto::Http2).await;
-    assert_eq!(outcomes(&r).get("tls_error").copied(), Some(100), "{:?}", outcomes(&r));
+    only_tls_errors(&r);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -108,9 +116,7 @@ async fn an_untrusted_certificate_is_a_tls_error_never_a_success() {
     let p = pki("untrusted");
     let addr = tls_server(&p, &[b"http/1.1"]).await;
     let r = run_tls(addr, None, Proto::Auto).await;
-    let o = outcomes(&r);
-    assert_eq!(o.get("tls_error").copied(), Some(100), "{o:?}");
-    assert_eq!(o.get("ok"), None);
+    only_tls_errors(&r);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

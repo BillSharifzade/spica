@@ -169,12 +169,6 @@ impl Histogram {
             (lo, hi, c)
         })
     }
-
-    /// Number of samples whose bucket lies entirely at or below `value`.
-    #[must_use]
-    pub fn count_at_or_below(&self, value: u64) -> u64 {
-        self.buckets().take_while(|&(_, hi, _)| hi <= value).map(|(_, _, c)| c).sum()
-    }
 }
 
 #[cfg(test)]

@@ -610,10 +610,14 @@ pub async fn drive(running: Running, target: &str) -> io::Result<RunResult> {
     let mut prev: Option<Frame> = None;
     let mut window: std::collections::VecDeque<(Instant, u64)> = std::collections::VecDeque::new();
     let mut stop = Box::pin(crate::shutdown_signal());
+    let mut stopping = false;
     let result = loop {
         tokio::select! {
             r = &mut join => break r,
-            () = &mut stop => shared.cancel(),
+            () = &mut stop, if !stopping => {
+                stopping = true;
+                shared.cancel();
+            }
             _ = tick.tick() => {
                 while event::poll(Duration::ZERO).unwrap_or(false) {
                     match event::read() {

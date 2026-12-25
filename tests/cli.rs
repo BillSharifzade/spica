@@ -23,8 +23,8 @@ async fn demo(delay: Delay) -> Demo {
     Demo::start(TcpListener::bind("127.0.0.1:0").await.unwrap(), DemoConfig { delay, ..DemoConfig::default() })
 }
 
-fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> impl std::future::Future<Output = T> {
-    async move { tokio::task::spawn_blocking(f).await.unwrap() }
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    tokio::task::spawn_blocking(f).await.unwrap()
 }
 
 #[test]
