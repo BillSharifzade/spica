@@ -5,7 +5,12 @@ Ctrl-C, SIGTERM). For each it checks that the output leaves the alternate
 screen, shows the cursor again, and that the process exits. A target must be
 listening on the URL given (for example `spica serve`).
 
-    python3 -I scripts/tui-restore-check.py target/release/spica http://127.0.0.1:41500/
+With a third argument, the path of the `panic_probe` example, it also checks a
+panic: the probe enters the terminal mode of the live view and panics, and the
+terminal must be restored before the panic message is printed.
+
+    python3 -I scripts/tui-restore-check.py target/release/spica http://127.0.0.1:41500/ \\
+        target/release/examples/panic_probe
 """
 import fcntl
 import os
@@ -21,6 +26,8 @@ import time
 def run(binary, url, how):
     pid, fd = pty.fork()
     if pid == 0:
+        if how == "panic":
+            os.execv(binary, [binary])
         os.execv(binary, [binary, "run", url, "--rate", "100", "--duration", "20s"])
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
     out, start, sent = b"", time.time(), False
@@ -40,7 +47,7 @@ def run(binary, url, how):
                     eof = True
         else:
             time.sleep(0.05)
-        if not sent and time.time() - start > 2:
+        if not sent and how != "panic" and time.time() - start > 2:
             sent = True
             if how == "q":
                 os.write(fd, b"q")
@@ -58,12 +65,18 @@ def run(binary, url, how):
     alt_on, alt_off = out.rfind(b"\x1b[?1049h"), out.rfind(b"\x1b[?1049l")
     cursor_on = out.rfind(b"\x1b[?25h")
     ok = alt_on >= 0 and alt_off > alt_on and cursor_on > alt_on
+    if how == "panic":
+        message = out.rfind(b"deliberate panic")
+        ok = ok and message > alt_off and os.waitstatus_to_exitcode(status) == 101
     return ok, f"exit {os.waitstatus_to_exitcode(status)}, left alternate screen: {alt_off > alt_on}, cursor shown: {cursor_on > alt_on}"
 
 
 failed = False
-for how in ("q", "ctrl-c", "sigterm"):
-    ok, detail = run(sys.argv[1], sys.argv[2], how)
+cases = [("q", sys.argv[1]), ("ctrl-c", sys.argv[1]), ("sigterm", sys.argv[1])]
+if len(sys.argv) > 3:
+    cases.append(("panic", sys.argv[3]))
+for how, binary in cases:
+    ok, detail = run(binary, sys.argv[2], how)
     print(f"{how:8} {'ok  ' if ok else 'FAIL'} {detail}")
     failed |= not ok
 sys.exit(1 if failed else 0)
