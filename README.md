@@ -17,7 +17,7 @@ target/release/spica run http://127.0.0.1:8080/ --rate 300 --duration 8s \
 
 In a terminal this opens the live view (`q` or Ctrl-C stops it). Piped, or with `--no-tui`, it prints a progress line per second and the summary. `report.html` is one file with no external requests; open it in a browser.
 
-Compare with the same server measured as closed loop, where each connection waits for its own response before sending again:
+The server stalls once, 3 s after its first request. To compare with closed loop, where each connection waits for its own response before sending again, restart the server (so the stall happens again) and run:
 
 ```sh
 target/release/spica run http://127.0.0.1:8080/ --closed --connections 32 --duration 8s
