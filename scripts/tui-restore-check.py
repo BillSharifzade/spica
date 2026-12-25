@@ -66,8 +66,10 @@ def run(binary, url, how):
     cursor_on = out.rfind(b"\x1b[?25h")
     ok = alt_on >= 0 and alt_off > alt_on and cursor_on > alt_on
     if how == "panic":
-        message = out.rfind(b"deliberate panic")
-        ok = ok and message > alt_off and os.waitstatus_to_exitcode(status) == 101
+        # The hook restores the terminal first; unwinding then restores it a second time, after the message.
+        first_off = out.find(b"\x1b[?1049l", alt_on)
+        message = out.find(b"deliberate panic")
+        ok = ok and 0 <= first_off < message and os.waitstatus_to_exitcode(status) == 101
     return ok, f"exit {os.waitstatus_to_exitcode(status)}, left alternate screen: {alt_off > alt_on}, cursor shown: {cursor_on > alt_on}"
 
 
