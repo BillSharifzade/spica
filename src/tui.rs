@@ -16,7 +16,7 @@ use crossterm::{cursor, execute};
 use crate::client::Version;
 use crate::engine::{Mode, Phase, RunResult, Running, Shared};
 use crate::heatmap::{self, Heatmap};
-use crate::stats::Outcome;
+use crate::stats::{Bounded, Outcome};
 use crate::units::{fmt_count, fmt_us};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -273,7 +273,10 @@ pub struct Snapshot {
     pub ok: u64,
     pub not_ok: u64,
     pub top_error: Option<(Outcome, u64)>,
-    pub percentiles: Option<[u64; 5]>,
+    /// p50, p90, p99, p99.9 and max, each with whether it is only a lower bound.
+    pub percentiles: Option<[Bounded; 5]>,
+    /// Requests given up on so far (timed out, or never sent).
+    pub gave_up: u64,
     pub lag_p99_us: u64,
     pub lag_limit_us: u64,
     pub threads: usize,
@@ -306,11 +309,15 @@ impl Layout {
     }
 }
 
+fn percentile_strip(t: &crate::stats::Timeline) -> [Bounded; 5] {
+    [t.quantile(0.5), t.quantile(0.9), t.quantile(0.99), t.quantile(0.999), t.max_latency()]
+}
+
 /// Copy what the view needs out of the engine, and build the heat map for `layout`.
 #[must_use]
 pub fn snapshot(shared: &Shared, layout: &Layout, target: &str, history_rate: f64) -> Snapshot {
     let elapsed = shared.t0.elapsed().min(shared.shape.duration() + Duration::from_secs(3600 * 24));
-    let (heat, total, ok, not_ok, top_error, percentiles, lag) = match shared.timeline.lock() {
+    let (heat, total, ok, not_ok, top_error, percentiles, lag, gave_up) = match shared.timeline.lock() {
         Ok(t) => {
             let total = t.total_requests();
             let ok = t.outcomes.first().copied().unwrap_or(0);
@@ -320,13 +327,11 @@ pub fn snapshot(shared: &Shared, layout: &Layout, target: &str, history_rate: f6
                 .filter_map(|o| t.outcomes.get(o.index()).map(|&n| (*o, n)))
                 .filter(|&(_, n)| n > 0)
                 .max_by_key(|&(_, n)| n);
-            let p = (!t.latency.is_empty()).then(|| {
-                [t.latency.quantile(0.5), t.latency.quantile(0.9), t.latency.quantile(0.99), t.latency.quantile(0.999), t.latency.max()]
-            });
+            let p = (!t.latency.is_empty()).then(|| percentile_strip(&t));
             let lag = if t.lag_idle.is_empty() { 0 } else { t.lag_idle.quantile(0.99) };
-            (heatmap::build(&t, layout.map_w, layout.map_h * 2, None), total, ok, total - ok, top, p, lag)
+            (heatmap::build(&t, layout.map_w, layout.map_h * 2, None), total, ok, total - ok, top, p, lag, t.gave_up())
         }
-        Err(_) => (heatmap::build(&crate::stats::Timeline::new(Duration::from_secs(1)), 1, 1, None), 0, 0, 0, None, None, 0),
+        Err(_) => (heatmap::build(&crate::stats::Timeline::new(Duration::from_secs(1)), 1, 1, None), 0, 0, 0, None, None, 0, 0),
     };
     let released = shared.released.load(Ordering::Relaxed);
     let claimed = shared.claimed.load(Ordering::Relaxed);
@@ -346,6 +351,7 @@ pub fn snapshot(shared: &Shared, layout: &Layout, target: &str, history_rate: f6
         not_ok,
         top_error,
         percentiles,
+        gave_up,
         lag_p99_us: lag,
         lag_limit_us: u64::try_from(shared.lag_limit.as_micros()).unwrap_or(u64::MAX),
         threads: tokio::runtime::Handle::try_current().map_or(0, |h| h.metrics().num_workers()),
@@ -416,7 +422,11 @@ pub fn render(snap: &Snapshot, w: usize, h: usize) -> Frame {
     match snap.percentiles {
         Some(p) => {
             for (k, v) in ["p50", "p90", "p99", "p99.9", "max"].iter().zip(p) {
-                x = label(&mut f, x, 3, k, &fmt_us(v), if *k == "p99" { WHITE } else { FG });
+                let shown = format!("{}{}", if v.lower_bound { ">" } else { "" }, fmt_us(v.us));
+                x = label(&mut f, x, 3, k, &shown, if *k == "p99" { WHITE } else { FG });
+            }
+            if snap.gave_up > 0 {
+                f.text(x, 3, &format!("> at least: {} did not finish", fmt_count(snap.gave_up)), DIM, false);
             }
         }
         None => {
@@ -687,9 +697,8 @@ pub fn final_frame(result: &RunResult, target: &str, lag_limit: Duration, w: usi
             .filter_map(|o| t.outcomes.get(o.index()).map(|&n| (*o, n)))
             .filter(|&(_, n)| n > 0)
             .max_by_key(|&(_, n)| n),
-        percentiles: (!t.latency.is_empty()).then(|| {
-            [t.latency.quantile(0.5), t.latency.quantile(0.9), t.latency.quantile(0.99), t.latency.quantile(0.999), t.latency.max()]
-        }),
+        percentiles: (!t.latency.is_empty()).then(|| percentile_strip(t)),
+        gave_up: t.gave_up(),
         lag_p99_us: if t.lag_idle.is_empty() { 0 } else { t.lag_idle.quantile(0.99) },
         lag_limit_us: u64::try_from(lag_limit.as_micros()).unwrap_or(u64::MAX),
         threads: result.health.worker_threads,
@@ -732,7 +741,8 @@ mod tests {
             ok: t.total_requests(),
             not_ok: 0,
             top_error: None,
-            percentiles: Some([1000, 2000, 3000, 4000, 5000]),
+            percentiles: Some([1000, 2000, 3000, 4000, 5000].map(|us| Bounded { us, lower_bound: false })),
+            gave_up: 0,
             lag_p99_us: 120,
             lag_limit_us: 5000,
             threads: 4,
@@ -770,6 +780,24 @@ mod tests {
         assert!(frame.row_text(2).contains("achieved"));
         assert!(frame.row_text(3).contains("p99"));
         assert!(frame.row_text(29).contains("on schedule"));
+    }
+
+    #[test]
+    fn lower_bound_percentiles_are_marked_in_the_view() {
+        let layout = Layout::new(120, 30).unwrap();
+        let mut snap = snap_with(&[(0, 1000)], &layout);
+        snap.percentiles = Some([
+            Bounded { us: 1000, lower_bound: false },
+            Bounded { us: 2000, lower_bound: false },
+            Bounded { us: 10_000_000, lower_bound: true },
+            Bounded { us: 10_000_000, lower_bound: true },
+            Bounded { us: 10_000_000, lower_bound: true },
+        ]);
+        snap.gave_up = 12;
+        let row = render(&snap, 120, 30).row_text(3);
+        assert!(row.contains("p99 >10.0s"), "{row}");
+        assert!(row.contains("p50 1.00ms"), "{row}");
+        assert!(row.contains("12 did not finish"), "{row}");
     }
 
     #[test]

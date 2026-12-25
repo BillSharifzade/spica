@@ -42,7 +42,7 @@ pacer thread ──add_permits──▶ Semaphore ◀──acquire── worker 
 * If every worker is busy, permits accumulate. The backlog is the difference of two counters. When a worker frees up it
   takes the oldest outstanding sequence number, whose due time is in the past, and the wait shows up in its latency.
 * When the schedule ends, workers keep working off the backlog until `--drain` has passed. Requests still unclaimed are
-  counted as `unsent`, per interval, from the shape: they are errors, not silence.
+  counted as `unsent`, per interval, from the shape: they are errors, not silence, and lower bounds in the percentiles.
 
 Connections are opened before the schedule starts, so connection set-up is not charged to the first requests. A
 connection that is lost is reopened by the worker that finds it broken, and that time is charged to the request.
@@ -68,13 +68,29 @@ where it began. Workers batch 64 samples locally and take the shared lock once p
 
 ## What is measured, and what is not
 
-Latency percentiles cover requests that received a complete response, whatever the status. Every other request ends
-in exactly one failure class (`stats::Outcome`): refused, connect timeout, TLS error, reset, early close, malformed,
-timeout, slow body, HTTP/2 error, unsent, and so on. These are counted, shown in the report, and included in the error
-rate. A failure never counts as a success and never contributes a latency, so a timeout cannot make the percentiles
-look better by being left out of them or worse by being clamped into them: it is visible on its own line, in the
-error strip of the heat map, and in the assertion `errors < x%`. If no response arrives at all, latency assertions fail
-instead of passing on an empty histogram.
+Every request ends in exactly one class (`stats::Outcome`): ok, 4xx, 5xx, rejected by the workload check, refused,
+connect timeout, TLS error, reset, early close, malformed, timeout, slow body, HTTP/2 error, unsent, other. All are
+counted, shown in the report and included in the error rate. A failure never counts as a success.
+
+Which requests are in the latency percentiles depends on what is known about their latency:
+
+* **A complete response**, whatever its status, has a latency and is recorded as it is.
+* **A request that was given up on while the server had not answered** (timeout, slow body, connect timeout, or
+  unsent because the run ended) has a latency that is unknown but at least the time it waited, from its due time to
+  the moment it was given up. It is recorded at that value, in the same histograms as the responses, and also in a
+  second histogram that holds only these requests. Leaving it out would let a server that hangs on some requests show
+  a good p99, which is coordinated omission again. Unsent requests are recorded once per interval at the wait of the
+  last request due in that interval, which is a lower bound for the others.
+* **A request that failed quickly** (refused, reset, early close, malformed, TLS and HTTP/2 errors) has no latency
+  worth recording: it says nothing about how long the service takes to answer. It is counted on its own line and is
+  not in the percentiles. When more than 1% of requests are in this group a note next to the percentiles says so.
+
+A percentile is a **lower bound** when a request that was given up on lies at or below it: that request's true latency
+is larger than recorded, so the true percentile may be larger too (`stats::bounded_quantile`). The text summary,
+live view, HTML and JSON mark such a value with `>` (JSON lists the names in `latency_us.lower_bounds`), and a note
+says how many requests did not finish. An assertion with an upper limit on a lower-bound value fails, because the
+value cannot be shown to be below the limit; a lower limit that the floor already clears passes. If nothing at all was
+recorded, latency assertions fail instead of passing on an empty histogram.
 
 The default check accepts any status below 400. A workload can replace it, and can ask for the response body.
 
@@ -141,7 +157,7 @@ sizes, including zero, without a terminal.
 The terminal is restored by a guard that leaves the alternate screen, shows the cursor and disables raw mode when it
 is dropped, which covers normal exit, `q`, and early return. Ctrl-C arrives as a key event in raw mode and SIGTERM as a
 signal; both cancel the run, which then returns normally. A panic hook restores the terminal before the message is
-printed. When stdout is not a terminal, or `TERM=dumb`, or `--no-tui` is given, the program prints one progress line
+printed; `examples/panic_probe.rs` panics inside the guard and `scripts/tui-restore-check.py` checks the result in a pseudo-terminal. When stdout is not a terminal, or `TERM=dumb`, or `--no-tui` is given, the program prints one progress line
 per second to stderr instead and the summary to stdout.
 
 ## Proving accuracy

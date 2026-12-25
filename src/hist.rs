@@ -162,6 +162,12 @@ impl Histogram {
         self.max
     }
 
+    /// Number of samples recorded in buckets that start at or below `value`.
+    #[must_use]
+    pub fn count_up_to(&self, value: u64) -> u64 {
+        self.counts.iter().take(bucket_index(value) + 1).sum()
+    }
+
     /// Non-empty buckets as `(low, high, count)`, in increasing order.
     pub fn buckets(&self) -> impl Iterator<Item = (u64, u64, u64)> + '_ {
         self.counts.iter().enumerate().filter(|&(_, &c)| c > 0).map(|(i, &c)| {
@@ -180,6 +186,18 @@ mod tests {
         let n = sorted.len();
         let rank = ((q * n as f64).ceil() as usize).clamp(1, n);
         sorted[rank - 1]
+    }
+
+    #[test]
+    fn count_up_to_counts_buckets_that_start_at_or_below() {
+        let mut h = Histogram::new();
+        for v in [10, 20, 1_000, 5_000] {
+            h.record(v);
+        }
+        assert_eq!(h.count_up_to(9), 0);
+        assert_eq!(h.count_up_to(20), 2);
+        assert_eq!(h.count_up_to(4_000), 3);
+        assert_eq!(h.count_up_to(u64::MAX), 4);
     }
 
     #[test]

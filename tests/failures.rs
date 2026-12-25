@@ -23,7 +23,15 @@ fn assert_all(r: &spica::engine::RunResult, class: &str) {
     let o = outcomes(r);
     assert_eq!(o.get(class).copied(), Some(REQUESTS), "outcomes: {o:?}");
     assert_eq!(o.len(), 1, "outcomes: {o:?}");
-    assert_eq!(r.timeline.latency.count(), 0, "a failure must not produce a latency sample");
+    // A request given up on has no response but does have a lower bound on its latency; the others have neither.
+    let gives_up = matches!(class, "timeout" | "slow_body" | "connect_timeout");
+    assert_eq!(r.timeline.responses(), 0, "a failure must not produce a response latency");
+    assert_eq!(r.timeline.gave_up(), if gives_up { REQUESTS } else { 0 });
+    assert_eq!(r.timeline.latency.count(), r.timeline.gave_up());
+    if gives_up {
+        let p50 = r.timeline.quantile(0.5);
+        assert!(p50.lower_bound && p50.us >= 290_000, "waited at least the 300 ms timeout: {p50:?}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

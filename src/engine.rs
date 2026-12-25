@@ -411,7 +411,7 @@ async fn supervise<W: Workload>(
         } else {
             shared.total
         };
-        record_unsent(&mut timeline, &shared.shape, claimed, due);
+        record_unsent(&mut timeline, &shared.shape, claimed, due, end.saturating_duration_since(shared.t0));
     }
     let elapsed = end.saturating_duration_since(shared.t0);
     let overshoot = shared.canary.lock().map(|h| h.clone()).unwrap_or_default();
@@ -434,8 +434,9 @@ async fn supervise<W: Workload>(
     }
 }
 
-/// Count requests that were due but never claimed, per interval, as `unsent`.
-fn record_unsent(timeline: &mut Timeline, shape: &Shape, claimed: u64, total: u64) {
+/// Count requests that were due but never claimed, per interval, as `unsent`. Each had waited at least from
+/// the due time of the last request of its interval until `ended_at`, and is recorded with that wait.
+fn record_unsent(timeline: &mut Timeline, shape: &Shape, claimed: u64, total: u64, ended_at: Duration) {
     if claimed >= total {
         return;
     }
@@ -452,7 +453,8 @@ fn record_unsent(timeline: &mut Timeline, shape: &Shape, claimed: u64, total: u6
         let lo = due_before(i).max(claimed);
         let hi = if i + 1 == len { total } else { due_before(i + 1) };
         let n = hi.saturating_sub(lo);
-        timeline.record_unsent(i, n);
+        let waited = ended_at.saturating_sub(shape.due_time(hi.saturating_sub(1)));
+        timeline.record_unsent(i, n, micros(waited));
     }
 }
 

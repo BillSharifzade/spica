@@ -126,6 +126,13 @@ impl Outcome {
     pub fn has_response(self) -> bool {
         matches!(self, Outcome::Ok | Outcome::Status4xx | Outcome::Status5xx | Outcome::CheckFailed)
     }
+
+    /// True when the request was given up on while the server had not answered. Its true latency is
+    /// unknown but at least the time it waited, so it is recorded as a lower bound rather than dropped.
+    #[must_use]
+    pub fn gives_up(self) -> bool {
+        matches!(self, Outcome::Timeout | Outcome::SlowBody | Outcome::ConnectTimeout | Outcome::Unsent)
+    }
 }
 
 /// Whether a request started late because the generator was slow, or because
@@ -149,7 +156,8 @@ pub struct Sample {
     pub done_interval: u32,
     pub outcome: Outcome,
     /// Microseconds from due (open loop) or send (closed loop) to the end of the
-    /// body. Meaningful only when `outcome.has_response()`.
+    /// body, or to the moment the request was given up on. Meaningful when
+    /// `outcome.has_response()` or `outcome.gives_up()`.
     pub latency_us: u64,
     pub start_delay_us: u64,
     pub start_kind: StartKind,
@@ -159,7 +167,8 @@ pub struct Sample {
 /// Everything recorded for one time interval.
 #[derive(Clone, Debug)]
 pub struct Interval {
-    /// Latencies of requests due in this interval that got a complete response.
+    /// Latencies of requests due in this interval that got a complete response, plus the waiting time of
+    /// those given up on (each is "at least this long").
     pub latency: Histogram,
     /// Requests due in this interval, by outcome.
     pub outcomes: [u64; Outcome::COUNT],
@@ -202,6 +211,23 @@ pub fn interval_width(duration: Duration) -> Duration {
     Duration::from_millis(ms)
 }
 
+/// A latency that may be only a lower bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bounded {
+    pub us: u64,
+    /// True when requests that were given up on could push the true value higher.
+    pub lower_bound: bool,
+}
+
+/// The quantile of `latency` (which includes the values of `given_up`), flagged as a lower bound when
+/// a request given up on lies at or below it: that request's true latency is larger than recorded, so
+/// the true quantile may be larger too.
+#[must_use]
+pub fn bounded_quantile(latency: &Histogram, given_up: &Histogram, q: f64) -> Bounded {
+    let us = latency.quantile(q);
+    Bounded { us, lower_bound: given_up.count_up_to(us) > 0 }
+}
+
 /// All recorded data of a run. Memory is bounded by [`MAX_INTERVALS`] and the
 /// fixed histogram size, not by the number of requests.
 #[derive(Debug)]
@@ -210,7 +236,10 @@ pub struct Timeline {
     intervals: Vec<Option<Box<Interval>>>,
     /// Responses finished per interval (by finish time), for achieved throughput.
     finished: Vec<u64>,
+    /// Complete responses, plus requests given up on at the time they were given up (lower bounds).
     pub latency: Histogram,
+    /// Only the requests given up on. Their values are also in `latency`.
+    pub given_up: Histogram,
     pub outcomes: [u64; Outcome::COUNT],
     /// Start delay of requests that found an idle worker: the generator's lag.
     pub lag_idle: Histogram,
@@ -229,6 +258,7 @@ impl Timeline {
             intervals: (0..n.min(MAX_INTERVALS + 1)).map(|_| None).collect(),
             finished: vec![0; n.min(MAX_INTERVALS + 1)],
             latency: Histogram::new(),
+            given_up: Histogram::new(),
             outcomes: [0; Outcome::COUNT],
             lag_idle: Histogram::new(),
             lag_busy: Histogram::new(),
@@ -259,7 +289,7 @@ impl Timeline {
             if let Some(c) = iv.outcomes.get_mut(s.outcome.index()) {
                 *c += 1;
             }
-            if s.outcome.has_response() {
+            if s.outcome.has_response() || s.outcome.gives_up() {
                 iv.latency.record(s.latency_us);
             }
         }
@@ -272,6 +302,9 @@ impl Timeline {
         if s.outcome.has_response() {
             self.latency.record(s.latency_us);
             self.bytes = self.bytes.saturating_add(s.bytes);
+        } else if s.outcome.gives_up() {
+            self.latency.record(s.latency_us);
+            self.given_up.record(s.latency_us);
         }
         match s.start_kind {
             StartKind::Idle => self.lag_idle.record(s.start_delay_us),
@@ -280,8 +313,9 @@ impl Timeline {
         }
     }
 
-    /// Record `n` requests that were due in interval `interval` but never sent.
-    pub fn record_unsent(&mut self, interval: usize, n: u64) {
+    /// Record `n` requests that were due in interval `interval` but never sent, each having waited at
+    /// least `waited_us` when the run ended.
+    pub fn record_unsent(&mut self, interval: usize, n: u64, waited_us: u64) {
         if n == 0 {
             return;
         }
@@ -291,10 +325,13 @@ impl Timeline {
             if let Some(c) = iv.outcomes.get_mut(Outcome::Unsent.index()) {
                 *c += n;
             }
+            iv.latency.record_n(waited_us, n);
         }
         if let Some(c) = self.outcomes.get_mut(Outcome::Unsent.index()) {
             *c += n;
         }
+        self.latency.record_n(waited_us, n);
+        self.given_up.record_n(waited_us, n);
     }
 
     #[must_use]
@@ -315,6 +352,73 @@ impl Timeline {
     #[must_use]
     pub fn total_errors(&self) -> u64 {
         self.total_requests() - self.outcomes.first().copied().unwrap_or(0)
+    }
+
+    /// Requests that got a complete response.
+    #[must_use]
+    pub fn responses(&self) -> u64 {
+        self.latency.count() - self.given_up.count()
+    }
+
+    /// Requests that were given up on (timed out, or never sent before the run ended).
+    #[must_use]
+    pub fn gave_up(&self) -> u64 {
+        self.given_up.count()
+    }
+
+    /// The latency at quantile `q` over every request that has one, with the lower-bound flag.
+    #[must_use]
+    pub fn quantile(&self, q: f64) -> Bounded {
+        bounded_quantile(&self.latency, &self.given_up, q)
+    }
+
+    /// The largest latency. A lower bound when any request was given up on.
+    #[must_use]
+    pub fn max_latency(&self) -> Bounded {
+        Bounded { us: self.latency.max(), lower_bound: !self.given_up.is_empty() }
+    }
+
+    /// Notes that belong next to the percentiles: who is in them and who is not.
+    #[must_use]
+    pub fn latency_notes(&self) -> Vec<String> {
+        let total = self.total_requests();
+        if total == 0 {
+            return Vec::new();
+        }
+        let share = |n: u64| format!("{:.1}%", n as f64 * 100.0 / total as f64);
+        let list = |keep: &dyn Fn(Outcome) -> bool| {
+            Outcome::ALL
+                .iter()
+                .filter(|o| keep(**o))
+                .filter_map(|o| self.outcomes.get(o.index()).map(|&n| (o.name(), n)))
+                .filter(|&(_, n)| n > 0)
+                .map(|(name, n)| format!("{name} {n}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mut notes = Vec::new();
+        let gave_up = self.gave_up();
+        if gave_up > 0 {
+            notes.push(format!(
+                "{} of {} requests ({}) did not finish ({}). Each counts as at least the time it waited, so percentiles marked > are lower bounds.",
+                gave_up,
+                total,
+                share(gave_up),
+                list(&Outcome::gives_up)
+            ));
+        }
+        let quick: u64 =
+            Outcome::ALL.iter().filter(|o| !o.has_response() && !o.gives_up()).filter_map(|o| self.outcomes.get(o.index())).sum();
+        if quick * 100 > total {
+            notes.push(format!(
+                "{} of {} requests ({}) failed without a response ({}). They have no latency and are not in the percentiles.",
+                quick,
+                total,
+                share(quick),
+                list(&|o| !o.has_response() && !o.gives_up())
+            ));
+        }
+        notes
     }
 
     /// Responses finished per column when the run is drawn in `columns` columns.
@@ -377,9 +481,68 @@ mod tests {
     fn unsent_requests_are_errors() {
         let mut t = Timeline::new(Duration::from_secs(10));
         t.record(&sample(0, Outcome::Ok, 1));
-        t.record_unsent(3, 7);
+        t.record_unsent(3, 7, 2_000_000);
         assert_eq!(t.total_requests(), 8);
         assert_eq!(t.total_errors(), 7);
+    }
+
+    #[test]
+    fn requests_given_up_on_count_as_at_least_their_wait() {
+        let mut t = Timeline::new(Duration::from_secs(10));
+        for _ in 0..95 {
+            t.record(&sample(0, Outcome::Ok, 10_000));
+        }
+        for _ in 0..5 {
+            t.record(&sample(0, Outcome::Timeout, 10_000_000));
+        }
+        assert_eq!(t.responses(), 95);
+        assert_eq!(t.gave_up(), 5);
+        let p50 = t.quantile(0.5);
+        assert!(!p50.lower_bound && p50.us < 11_000, "{p50:?}");
+        let p99 = t.quantile(0.99);
+        assert!(p99.lower_bound && p99.us >= 10_000_000, "{p99:?}");
+        assert!(t.max_latency().lower_bound);
+        assert!(t.latency_notes().iter().any(|n| n.contains("5 of 100") && n.contains("timeout 5")), "{:?}", t.latency_notes());
+    }
+
+    #[test]
+    fn a_quantile_below_every_give_up_is_exact() {
+        let mut t = Timeline::new(Duration::from_secs(10));
+        for _ in 0..995 {
+            t.record(&sample(0, Outcome::Ok, 5_000));
+        }
+        for _ in 0..5 {
+            t.record(&sample(0, Outcome::Timeout, 3_000_000));
+        }
+        let p99 = t.quantile(0.99);
+        assert!(!p99.lower_bound && p99.us < 6_000, "0.5% gave up, so p99 is a real response: {p99:?}");
+        assert!(t.quantile(0.999).lower_bound);
+    }
+
+    #[test]
+    fn unsent_requests_are_lower_bounds_too() {
+        let mut t = Timeline::new(Duration::from_secs(10));
+        t.record(&sample(0, Outcome::Ok, 1_000));
+        t.record_unsent(5, 9, 4_000_000);
+        assert_eq!(t.gave_up(), 9);
+        assert!(t.quantile(0.5).lower_bound);
+        assert!(t.quantile(0.5).us >= 4_000_000);
+    }
+
+    #[test]
+    fn quick_failures_are_noted_once_they_are_more_than_one_percent() {
+        let mut t = Timeline::new(Duration::from_secs(10));
+        for _ in 0..990 {
+            t.record(&sample(0, Outcome::Ok, 1_000));
+        }
+        for _ in 0..10 {
+            t.record(&sample(0, Outcome::Reset, 50));
+        }
+        assert!(t.latency_notes().is_empty(), "exactly 1% is not worth a note");
+        t.record(&sample(0, Outcome::Reset, 50));
+        let notes = t.latency_notes();
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("reset 11") && notes[0].contains("not in the percentiles"), "{notes:?}");
     }
 
     #[test]

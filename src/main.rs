@@ -234,14 +234,20 @@ async fn plain(running: Running, quiet: bool) -> RunResult {
                     Ok(t) => {
                         let total = t.total_requests();
                         let ok = t.outcomes.first().copied().unwrap_or(0);
-                        let (p50, p99) = if t.latency.is_empty() { (0, 0) } else { (t.latency.quantile(0.5), t.latency.quantile(0.99)) };
+                        let shown = |q: f64| {
+                            if t.latency.is_empty() {
+                                return fmt_us(0);
+                            }
+                            let b = t.quantile(q);
+                            format!("{}{}", if b.lower_bound { ">" } else { "" }, fmt_us(b.us))
+                        };
                         format!(
                             "{:>6.0}s  sent {:>9}  not ok {:>7}  p50 {:>8}  p99 {:>8}  in flight {}",
                             shared.t0.elapsed().as_secs_f64(),
                             fmt_count(total),
                             fmt_count(total - ok),
-                            fmt_us(p50),
-                            fmt_us(p99),
+                            shown(0.5),
+                            shown(0.99),
                             shared.in_flight.load(std::sync::atomic::Ordering::Relaxed)
                         )
                     }

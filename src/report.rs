@@ -76,7 +76,16 @@ pub struct RequestsInfo {
 
 #[derive(Debug, Serialize)]
 pub struct LatencyInfo {
+    /// Requests that have a latency: complete responses plus requests given up on.
     pub count: u64,
+    /// Requests that got a complete response.
+    pub responses: u64,
+    /// Requests that timed out or were never sent. Each counts as at least the time it waited.
+    pub given_up: u64,
+    /// Which of the figures below are lower bounds because of those requests.
+    pub lower_bounds: Vec<&'static str>,
+    /// What the percentiles include and leave out, to be shown next to them.
+    pub notes: Vec<String>,
     pub min: u64,
     pub mean: f64,
     pub p50: u64,
@@ -134,9 +143,15 @@ pub struct IntervalInfo {
     pub requests: u64,
     pub errors: u64,
     pub responses: u64,
+    /// Requests due in this interval that were given up on; the interval's p99 and max are then lower bounds.
+    pub given_up: u64,
     pub p50_us: u64,
     pub p99_us: u64,
     pub max_us: u64,
+}
+
+pub(crate) fn given_up_in(iv: &crate::stats::Interval) -> u64 {
+    Outcome::ALL.iter().filter(|o| o.gives_up()).filter_map(|o| iv.outcomes.get(o.index())).sum()
 }
 
 fn dist(h: &Histogram) -> Dist {
@@ -152,7 +167,7 @@ impl Report {
         let errors = total - ok;
         let elapsed = result.elapsed.as_secs_f64().max(1e-9);
         let latency = &t.latency;
-        let measured = Measured { latency, requests: total, errors, ok_per_second: ok as f64 / elapsed };
+        let measured = Measured { latency, given_up: &t.given_up, requests: total, errors, ok_per_second: ok as f64 / elapsed };
         let outcomes =
             Outcome::ALL.iter().filter_map(|o| t.outcomes.get(o.index()).copied().filter(|&n| n > 0).map(|n| (o.name(), n))).collect();
         let width_ms = t.width().as_millis() as u64;
@@ -164,7 +179,8 @@ impl Report {
                     start_ms: i as u64 * width_ms,
                     requests: iv.map_or(0, |v| v.total()),
                     errors: iv.map_or(0, |v| v.errors()),
-                    responses: h.map_or(0, Histogram::count),
+                    responses: h.map_or(0, Histogram::count) - iv.map_or(0, given_up_in),
+                    given_up: iv.map_or(0, given_up_in),
                     p50_us: h.map_or(0, |h| h.quantile(0.5)),
                     p99_us: h.map_or(0, |h| h.quantile(0.99)),
                     max_us: h.map_or(0, Histogram::max),
@@ -197,22 +213,47 @@ impl Report {
                 scheduled_requests: if result.mode == Mode::Open { result.shape.total_requests() } else { total },
             },
             requests: RequestsInfo { total, ok, errors, error_rate: if total == 0 { 0.0 } else { errors as f64 / total as f64 }, outcomes },
-            latency_us: (!latency.is_empty()).then(|| LatencyInfo {
-                count: latency.count(),
-                min: latency.min(),
-                mean: latency.mean(),
-                p50: latency.quantile(0.50),
-                p75: latency.quantile(0.75),
-                p90: latency.quantile(0.90),
-                p95: latency.quantile(0.95),
-                p99: latency.quantile(0.99),
-                p99_9: latency.quantile(0.999),
-                p99_99: latency.quantile(0.9999),
-                max: latency.max(),
+            latency_us: (!latency.is_empty()).then(|| {
+                let q = |x: f64| t.quantile(x);
+                let (p50, p75, p90, p95, p99, p99_9, p99_99) = (q(0.50), q(0.75), q(0.90), q(0.95), q(0.99), q(0.999), q(0.9999));
+                let max = t.max_latency();
+                let any = !t.given_up.is_empty();
+                let lower_bounds = [
+                    ("p50", p50),
+                    ("p75", p75),
+                    ("p90", p90),
+                    ("p95", p95),
+                    ("p99", p99),
+                    ("p99_9", p99_9),
+                    ("p99_99", p99_99),
+                    ("max", max),
+                ]
+                .iter()
+                .filter(|(_, b)| b.lower_bound)
+                .map(|(k, _)| *k)
+                .chain(any.then_some("mean"))
+                .collect();
+                LatencyInfo {
+                    count: latency.count(),
+                    responses: t.responses(),
+                    given_up: t.gave_up(),
+                    lower_bounds,
+                    notes: t.latency_notes(),
+                    min: latency.min(),
+                    mean: latency.mean(),
+                    p50: p50.us,
+                    p75: p75.us,
+                    p90: p90.us,
+                    p95: p95.us,
+                    p99: p99.us,
+                    p99_9: p99_9.us,
+                    p99_99: p99_99.us,
+                    max: max.us,
+                }
             }),
             throughput: ThroughputInfo {
                 ok_per_second: ok as f64 / elapsed,
-                responses_per_second: latency.count() as f64 / elapsed,
+                responses_per_second: t.responses() as f64 / elapsed,
                 elapsed_s: elapsed,
                 response_bytes: t.bytes,
             },
@@ -297,6 +338,21 @@ fn shape_line(r: &Report) -> String {
     }
 }
 
+/// Break `text` into lines of at most `width` characters at spaces.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(last) if last.chars().count() + 1 + word.chars().count() <= width => {
+                last.push(' ');
+                last.push_str(word);
+            }
+            _ => lines.push(word.to_string()),
+        }
+    }
+    lines
+}
+
 fn trim_f(v: f64) -> String {
     if (v - v.round()).abs() < 1e-9 { format!("{}", v as u64) } else { format!("{v:.1}") }
 }
@@ -326,16 +382,30 @@ pub fn render_text(r: &Report, result: &RunResult, style: Style) -> String {
     if let Some(l) = &r.latency_us {
         let basis = if r.mode == "open-loop" { "from when each request was due" } else { "from when each request was sent" };
         let _ = writeln!(o, "\n{}", style.bold(&format!("latency, {basis}")));
-        let row = |o: &mut String, items: &[(&str, u64)]| {
-            let line: Vec<String> = items.iter().map(|(k, v)| format!("{k:<6}{:>9}", fmt_us(*v))).collect();
+        let bound = |k: &str| l.lower_bounds.contains(&k);
+        let row = |o: &mut String, items: &[(&str, &str, u64)]| {
+            let line: Vec<String> = items
+                .iter()
+                .map(|(k, key, v)| {
+                    let shown = format!("{}{}", if bound(key) { ">" } else { "" }, fmt_us(*v));
+                    format!("{k:<6}{shown:>9}")
+                })
+                .collect();
             let _ = writeln!(o, "  {}", line.join("   "));
         };
-        row(&mut o, &[("min", l.min), ("p50", l.p50), ("p75", l.p75), ("p90", l.p90)]);
-        row(&mut o, &[("p95", l.p95), ("p99", l.p99), ("p99.9", l.p99_9), ("max", l.max)]);
-        let _ = writeln!(o, "  {}", style.dim(&format!("{} responses, mean {}", fmt_count(l.count), fmt_us(l.mean as u64))));
+        row(&mut o, &[("min", "min", l.min), ("p50", "p50", l.p50), ("p75", "p75", l.p75), ("p90", "p90", l.p90)]);
+        row(&mut o, &[("p95", "p95", l.p95), ("p99", "p99", l.p99), ("p99.9", "p99_9", l.p99_9), ("max", "max", l.max)]);
+        let mean = format!("{}{}", if bound("mean") { ">" } else { "" }, fmt_us(l.mean as u64));
+        let given_up = if l.given_up > 0 { format!(", {} given up", fmt_count(l.given_up)) } else { String::new() };
+        let _ = writeln!(o, "  {}", style.dim(&format!("{} responses{given_up}, mean {mean}", fmt_count(l.responses))));
+        for note in &l.notes {
+            for (i, line) in wrap(note, 66).iter().enumerate() {
+                let _ = writeln!(o, "  {}{line}", if i == 0 { "note: " } else { "      " });
+            }
+        }
         o.push_str(&text_heatmap(result, style));
     } else {
-        let _ = writeln!(o, "\nno complete response was received");
+        let _ = writeln!(o, "\nno request got a response or timed out, so there is no latency to report");
     }
     if !q.outcomes.is_empty() && q.errors > 0 {
         let _ = writeln!(o, "\n{}", style.bold("not ok"));
@@ -426,6 +496,13 @@ mod tests {
     fn explanations_name_the_problem() {
         assert!(explain(Mode::Closed).contains("coordinated omission"));
         assert!(explain(Mode::Open).contains("due"));
+    }
+
+    #[test]
+    fn wrapping_keeps_words_whole() {
+        let lines = wrap("one two three four five", 9);
+        assert_eq!(lines, ["one two", "three", "four five"]);
+        assert!(wrap("", 9).is_empty());
     }
 
     #[test]

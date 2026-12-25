@@ -3,6 +3,7 @@
 use std::fmt;
 
 use crate::hist::Histogram;
+use crate::stats::bounded_quantile;
 use crate::units::{fmt_us, parse_duration};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -61,8 +62,10 @@ pub struct Assertion {
 /// What the assertions are checked against.
 #[derive(Debug)]
 pub struct Measured<'a> {
-    /// Latencies of requests that got a complete response, in microseconds.
+    /// Latencies in microseconds: complete responses, plus the waiting time of requests that were given up on.
     pub latency: &'a Histogram,
+    /// The requests given up on (timed out, never sent). Their values are also in `latency`, as lower bounds.
+    pub given_up: &'a Histogram,
     pub requests: u64,
     pub errors: u64,
     pub ok_per_second: f64,
@@ -141,16 +144,24 @@ impl Assertion {
     pub fn check(&self, m: &Measured<'_>) -> Verdict {
         let latency_metric = matches!(self.metric, Metric::Percentile(_) | Metric::Min | Metric::Mean | Metric::Max);
         if latency_metric && m.latency.is_empty() {
-            return Verdict { text: self.text.clone(), passed: false, actual: "no complete response was received".into() };
+            return Verdict { text: self.text.clone(), passed: false, actual: "no latency was recorded".into() };
         }
+        let mut lower_bound = false;
         let (actual, shown) = match self.metric {
             Metric::Percentile(q) => {
-                let v = m.latency.quantile(q / 100.0) as f64;
-                (v, fmt_us(v as u64))
+                let b = bounded_quantile(m.latency, m.given_up, q / 100.0);
+                lower_bound = b.lower_bound;
+                (b.us as f64, fmt_us(b.us))
             }
             Metric::Min => (m.latency.min() as f64, fmt_us(m.latency.min())),
-            Metric::Max => (m.latency.max() as f64, fmt_us(m.latency.max())),
-            Metric::Mean => (m.latency.mean(), fmt_us(m.latency.mean() as u64)),
+            Metric::Max => {
+                lower_bound = !m.given_up.is_empty();
+                (m.latency.max() as f64, fmt_us(m.latency.max()))
+            }
+            Metric::Mean => {
+                lower_bound = !m.given_up.is_empty();
+                (m.latency.mean(), fmt_us(m.latency.mean() as u64))
+            }
             Metric::ErrorRate => {
                 let r = if m.requests == 0 { 0.0 } else { m.errors as f64 / m.requests as f64 };
                 (r, format!("{:.3}%", r * 100.0))
@@ -158,6 +169,12 @@ impl Assertion {
             Metric::Errors => (m.errors as f64, m.errors.to_string()),
             Metric::Rps => (m.ok_per_second, format!("{:.1}", m.ok_per_second)),
         };
+        if lower_bound {
+            // Requests that never finished make this value a floor. An upper limit cannot be shown to hold,
+            // so it fails; a lower limit that the floor already clears still holds.
+            let passed = matches!(self.op, Op::Gt | Op::Ge) && self.op.holds(actual, self.threshold);
+            return Verdict { text: self.text.clone(), passed, actual: format!(">{shown} (requests did not finish)") };
+        }
         Verdict { text: self.text.clone(), passed: self.op.holds(actual, self.threshold), actual: shown }
     }
 
@@ -172,8 +189,10 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
+    static NONE: std::sync::LazyLock<Histogram> = std::sync::LazyLock::new(Histogram::new);
+
     fn measured(h: &Histogram, requests: u64, errors: u64) -> Measured<'_> {
-        Measured { latency: h, requests, errors, ok_per_second: 100.0 }
+        Measured { latency: h, given_up: &NONE, requests, errors, ok_per_second: 100.0 }
     }
 
     fn hist(values: &[u64]) -> Histogram {
@@ -194,6 +213,24 @@ mod tests {
     }
 
     #[test]
+    fn a_percentile_that_includes_unfinished_requests_fails_an_upper_limit() {
+        // 94 responses at 5 ms and 6 requests that waited 10 s and never finished.
+        let mut all = hist(&[5_000; 94]);
+        let mut gave_up = Histogram::new();
+        for _ in 0..6 {
+            all.record(10_000_000);
+            gave_up.record(10_000_000);
+        }
+        let m = Measured { latency: &all, given_up: &gave_up, requests: 100, errors: 6, ok_per_second: 1.0 };
+        let v = Assertion::parse("p99 < 50ms").unwrap().check(&m);
+        assert!(!v.passed && v.actual.starts_with(">10"), "{v:?}");
+        assert!(!Assertion::parse("p99 < 60s").unwrap().check(&m).passed, "a floor cannot prove an upper limit");
+        assert!(Assertion::parse("p99 > 1s").unwrap().check(&m).passed, "but it can prove a lower one");
+        assert!(Assertion::parse("p50 < 50ms").unwrap().check(&m).passed, "p50 is a real response");
+        assert!(!Assertion::parse("max < 60s").unwrap().check(&m).passed);
+    }
+
+    #[test]
     fn error_assertions() {
         let h = hist(&[1000]);
         let m = measured(&h, 1000, 2);
@@ -209,7 +246,7 @@ mod tests {
         let m = measured(&h, 10, 10);
         let v = Assertion::parse("p99 < 1s").unwrap().check(&m);
         assert!(!v.passed, "an empty histogram must not look like a fast server");
-        assert!(v.actual.contains("no complete response"));
+        assert!(v.actual.contains("no latency was recorded"));
     }
 
     #[test]

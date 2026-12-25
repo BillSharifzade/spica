@@ -48,6 +48,7 @@ footer{margin-top:56px;color:var(--dim);font-size:12px;border-top:1px solid var(
 <p class="sub" id="sub"></p>
 <div class="verdict" id="verdict"></div>
 <div class="figs" id="figs"></div>
+<div id="lnotes"></div>
 
 <h2>Latency over time</h2>
 <div class="wrap"><canvas id="heat" role="img" aria-label="Heat map of latency over time. Brighter cells hold a larger share of that moment's requests."></canvas><div id="tip"></div></div>
@@ -64,7 +65,7 @@ footer{margin-top:56px;color:var(--dim);font-size:12px;border-top:1px solid var(
 
 <h2>How to read this</h2>
 <p class="note" id="explain"></p>
-<p class="note" style="margin-top:12px">Latency percentiles are histogram values accurate to 0.8%. They cover requests that received a complete response; requests that failed are counted under Outcomes and are never counted as successes.</p>
+<p class="note" style="margin-top:12px">Latency percentiles are histogram values accurate to 0.8%. They cover complete responses and requests that were given up on (timed out, or never sent before the run ended). A request given up on counts as at least the time it waited, and a figure marked &gt; is therefore a lower bound. Requests that failed quickly have no latency; they are counted under Outcomes and are never counted as successes.</p>
 
 <footer id="foot"></footer>
 </main>
@@ -75,6 +76,7 @@ const fmt = us => us < 1000 ? Math.round(us) + "\u00b5s" : us < 1e6 ? sig(us / 1
 function sig(v){ return v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2); }
 const n = v => Math.round(v).toLocaleString("en-US");
 const r = D.r, H = D.heat;
+const lbi = i => H.givenup[i] ? ">" : "";
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 
 $("sub").textContent = [r.name, r.target, r.mode, r.protocol].filter(Boolean).join("  \u00b7  ");
@@ -86,8 +88,10 @@ if (!r.reliable) sm += "<ul class=\"reasons\">" + r.generator.reasons.map(x => "
 $("verdict").innerHTML = v + "<small>" + sm + "</small>";
 
 const L = r.latency_us;
-const figs = L ? [["p50", fmt(L.p50)], ["p90", fmt(L.p90)], ["p99", fmt(L.p99), 1], ["p99.9", fmt(L.p99_9)], ["max", fmt(L.max)]] : [["latency", "no responses"]];
+const lb = k => L && L.lower_bounds.includes(k) ? ">" : "";
+const figs = L ? [["p50", lb("p50") + fmt(L.p50)], ["p90", lb("p90") + fmt(L.p90)], ["p99", lb("p99") + fmt(L.p99), 1], ["p99.9", lb("p99_9") + fmt(L.p99_9)], ["max", lb("max") + fmt(L.max)]] : [["latency", "no responses"]];
 figs.push(["requests", n(r.requests.total)], ["ok", n(r.requests.ok)], ["not ok", n(r.requests.errors) + " (" + (r.requests.error_rate * 100).toFixed(2) + "%)", r.requests.errors ? 1 : 0], ["ok per second", r.throughput.ok_per_second.toFixed(1)], ["duration", r.throughput.elapsed_s.toFixed(1) + "s"]);
+$("lnotes").innerHTML = L ? L.notes.map(x => '<p class="note" style="margin-top:12px">' + esc(x) + "</p>").join("") : "";
 $("figs").innerHTML = figs.map(f => '<div class="fig' + (f[2] ? " hi" : "") + '"><span>' + f[0] + "</span><b>" + esc(f[1]) + "</b></div>").join("");
 
 const rows = (id, items) => $(id).innerHTML = items.map(i => "<tr><td>" + i[0] + "</td>" + (i[2] ? '<td class="d">' + esc(i[2]) + "</td>" : "") + "<td>" + i[1] + "</td></tr>").join("");
@@ -111,7 +115,7 @@ $("foot").textContent = "spica " + r.spica + "  \u00b7  " + n(r.config.scheduled
 $("axisnote").textContent = "latency axis is logarithmic, " + fmt(H.lo) + " to " + fmt(H.hi);
 
 $("ivt").innerHTML = "<tr><th>from</th><th>requests</th><th>not ok</th><th>p50</th><th>p99</th><th>max</th></tr>" +
-  H.starts.map((s, i) => "<tr><td>" + (s / 1000).toFixed(1) + "s</td><td>" + n(H.requests[i]) + "</td><td>" + n(H.errors[i]) + "</td><td>" + (H.p50us[i] ? fmt(H.p50us[i]) : "-") + "</td><td>" + (H.p99us[i] ? fmt(H.p99us[i]) : "-") + "</td><td>" + (H.maxus[i] ? fmt(H.maxus[i]) : "-") + "</td></tr>").join("");
+  H.starts.map((s, i) => "<tr><td>" + (s / 1000).toFixed(1) + "s</td><td>" + n(H.requests[i]) + "</td><td>" + n(H.errors[i]) + "</td><td>" + (H.p50us[i] ? fmt(H.p50us[i]) : "-") + "</td><td>" + (H.p99us[i] ? lbi(i) + fmt(H.p99us[i]) : "-") + "</td><td>" + (H.maxus[i] ? lbi(i) + fmt(H.maxus[i]) : "-") + "</td></tr>").join("");
 
 const cv = $("heat"), cx = cv.getContext("2d"), tip = $("tip");
 const C = {bg: "#0b0b0b", dim: "#7a7a7a", faint: "#262626", accent: [125, 220, 111]};
@@ -149,7 +153,7 @@ cv.addEventListener("pointermove", e => {
   const c = Math.floor(x / geo.cw);
   if (c < 0 || c >= H.cols || y < 0 || y > geo.ph + 24) { tip.style.display = "none"; return; }
   const t0 = H.starts[c] / 1000, t1 = t0 + H.colms / 1000;
-  tip.textContent = t0.toFixed(2) + "s to " + t1.toFixed(2) + "s\nrequests " + n(H.requests[c]) + "   not ok " + n(H.errors[c]) + "\np50 " + (H.p50us[c] ? fmt(H.p50us[c]) : "-") + "   p99 " + (H.p99us[c] ? fmt(H.p99us[c]) : "-") + "   max " + (H.maxus[c] ? fmt(H.maxus[c]) : "-");
+  tip.textContent = t0.toFixed(2) + "s to " + t1.toFixed(2) + "s\nrequests " + n(H.requests[c]) + "   not ok " + n(H.errors[c]) + "\np50 " + (H.p50us[c] ? fmt(H.p50us[c]) : "-") + "   p99 " + (H.p99us[c] ? lbi(c) + fmt(H.p99us[c]) : "-") + "   max " + (H.maxus[c] ? lbi(c) + fmt(H.maxus[c]) : "-");
   tip.style.display = "block";
   const w = cv.parentElement.clientWidth;
   tip.style.left = Math.min(w - tip.offsetWidth - 4, Math.max(0, e.clientX - b.left + 12)) + "px"; tip.style.top = Math.max(0, e.clientY - b.top - 54) + "px";

@@ -24,6 +24,8 @@ struct HeatData {
     p50us: Vec<u64>,
     p99us: Vec<u64>,
     maxus: Vec<u64>,
+    /// Requests given up on in each column; its p99 and max are then lower bounds.
+    givenup: Vec<u64>,
     errors: Vec<u64>,
     requests: Vec<u64>,
     starts: Vec<u64>,
@@ -62,6 +64,7 @@ pub fn render(report: &Report, result: &RunResult) -> Result<String, serde_json:
         p50us: merged.iter().map(|i| i.latency.quantile(0.5)).collect(),
         p99us: merged.iter().map(|i| i.latency.quantile(0.99)).collect(),
         maxus: merged.iter().map(|i| i.latency.max()).collect(),
+        givenup: merged.iter().map(crate::report::given_up_in).collect(),
         errors: map.errors.clone(),
         requests: map.requests.clone(),
         starts: map.starts.iter().map(|d| d.as_millis() as u64).collect(),
