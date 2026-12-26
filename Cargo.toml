@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.92"
 description = "An HTTP load tester that measures latency from the moment each request was due"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/BillSharifzade/spica"
 readme = "README.md"
 keywords = ["load-testing", "http", "latency", "benchmark"]
 categories = ["command-line-utilities", "development-tools::profiling"]
